@@ -105,10 +105,10 @@ const INTERVALLE_PRESENCE_MS = 5000;
 const LECTURES_SANS_STATUT = 3;
 // Sources du statut, de la plus précise à la plus générale : une source n'est lue que si la précédente ne donne rien.
 // Les attributs data-tid de Teams peuvent changer ; la dernière source repère tout élément dont le libellé annonce un statut.
+// Les pastilles des autres personnes (data-tid « presence-badge ») sont écartées.
 const SOURCES_PRESENCE = [
   '[data-tid="me-control-avatar-presence"]',
   '[data-tid="me-control-avatar-trigger"]',
-  '[data-tid*="presence" i]',
   '[data-tid*="me-control" i]',
   '[aria-label*="statut" i]',
 ];

@@ -392,7 +392,9 @@ function creerZoneNotification() {
   zone.on('click', () => (fenetre && fenetre.isVisible() && !fenetre.isMinimized() && fenetre.isFocused() ? fenetre.minimize() : afficher()));
 }
 
-ipcMain.on('presence', (_e, statut) => majPresence(statut));
+// Statut accepté de la seule fenêtre principale : une conversation détachée ou une réunion affiche les pastilles
+// des autres participants, qui remplaceraient le statut de l'utilisateur.
+ipcMain.on('presence', (e, statut) => { if (fenetre && e.sender === fenetre.webContents) majPresence(statut); });
 // Clic sur une notification : Teams ouvre la conversation dans la page, la fenêtre passe au premier plan.
 ipcMain.on('notification-cliquee', () => { log('notification cliquée'); afficher(); });
 app.on('second-instance', (_e, argv) => {
