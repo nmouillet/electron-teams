@@ -365,14 +365,21 @@ function creerFenetre(masquee, url) {
     finDeSession((oui) => {
       if (!oui) { if (fenetre && !fenetre.isDestroyed()) fenetre.minimize(); return; }
       log('fin de session : fermeture');
-      quitter = true;
-      app.quit();
+      quitterApplication();
     });
   });
   fenetre.on('resize', enregistrerEtatFenetre);
   fenetre.on('move', enregistrerEtatFenetre);
 
   wc.loadURL(url || URL_ACCUEIL);
+}
+
+// Fermeture des fenêtres puis sortie ; sortie forcée si une page retient sa fenêtre ou ne répond plus.
+function quitterApplication() {
+  log('quitter');
+  quitter = true;
+  setTimeout(() => app.exit(0), 5000);
+  app.quit();
 }
 
 function creerZoneNotification() {
@@ -387,7 +394,7 @@ function creerZoneNotification() {
       click: () => changerStatut(cle),
     })) },
     { type: 'separator' },
-    { label: 'Quitter', click: () => { quitter = true; app.quit(); } },
+    { label: 'Quitter', click: quitterApplication },
   ]));
   zone.on('click', () => (fenetre && fenetre.isVisible() && !fenetre.isMinimized() && fenetre.isFocused() ? fenetre.minimize() : afficher()));
 }
@@ -405,7 +412,11 @@ app.on('second-instance', (_e, argv) => {
   afficher();
 });
 app.on('before-quit', () => { quitter = true; });
-app.on('web-contents-created', (e, wc) => wc.on('context-menu', (ev, p) => menuContextuel(wc, p)));
+app.on('web-contents-created', (e, wc) => {
+  wc.on('context-menu', (ev, p) => menuContextuel(wc, p));
+  // « Quitter la page ? » de Teams (réunion ou message en cours) : ignoré quand l'application se ferme.
+  wc.on('will-prevent-unload', (ev) => { if (quitter) ev.preventDefault(); });
+});
 
 app.whenReady().then(() => {
   const ses = session.fromPartition(PARTITION);
