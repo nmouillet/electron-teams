@@ -98,6 +98,15 @@ contextBridge.executeInMainWorld({
 });
 window.addEventListener(CLIC_NOTIFICATION, () => ipcRenderer.send('notification-cliquee'));
 
+// Bouton « Se connecter » du bandeau d'authentification de Teams : signalé à main.js, qui vérifie que la reconnexion
+// démarre bien. Le DOM est commun aux deux mondes ; seule la page principale le signale.
+const BOUTON_RECONNEXION = '[data-tid^="banner-notification-action-auth-banner"]';
+if (window.top === window && !window.opener) {
+  document.addEventListener('click', (e) => {
+    if (e.target instanceof Element && e.target.closest(BOUTON_RECONNEXION)) ipcRenderer.send('reconnexion-demandee');
+  }, true);
+}
+
 // Statut de disponibilité : lu dans Teams (attributs aria-label et title), envoyé à main.js pour la pastille
 // de la zone de notification. Seule la page principale l'envoie, pas les cadres intégrés ni les fenêtres qu'elle ouvre.
 const INTERVALLE_PRESENCE_MS = 5000;

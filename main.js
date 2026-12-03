@@ -4,7 +4,7 @@
 // zone de notification, fermeture = réduction (sauf en fin de session), lancement réduit), plus ce qu'il faut pour les appels :
 // micro, caméra, partage d'écran sous Wayland (portail xdg-desktop-portal via PipeWire), sonneries
 // fenêtre réduite. Techniques reprises de teams-for-linux (GPL-3.0), code réécrit.
-const { app, BrowserWindow, Menu, Tray, clipboard, desktopCapturer, ipcMain, nativeImage, screen, session, shell } = require('electron');
+const { app, BrowserWindow, Menu, Tray, clipboard, desktopCapturer, dialog, ipcMain, nativeImage, screen, session, shell } = require('electron');
 const { execFile } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -46,6 +46,11 @@ app.setPath('userData', path.join(app.getPath('appData'), NOM));
 const FICHIER_FENETRE = path.join(app.getPath('userData'), 'fenetre.json');
 // Pendant ce délai après le premier écran de Teams, le compteur se met en place sans fond orange.
 const DELAI_DEMARRAGE_MS = 20000;
+// Délai laissé à Teams, après un clic sur « Se connecter » du bandeau d'authentification, pour ouvrir sa fenêtre
+// de connexion ou rediriger la page. Passé ce délai sans l'un ni l'autre, la réinitialisation de la session est proposée.
+const DELAI_RECONNEXION_MS = 5000;
+// Stockage du site Teams vidé à la réinitialisation ; les cookies de login.microsoftonline.com sont gardés.
+const STOCKAGES_TEAMS = ['cookies', 'localstorage', 'indexdb', 'serviceworkers', 'cachestorage'];
 
 // Domaines Microsoft gardés dans l'application (Teams, connexion, réunions, fenêtres détachées).
 // Tout autre lien qui ouvre une nouvelle fenêtre part dans le navigateur par défaut.
@@ -133,6 +138,8 @@ app.userAgentFallback = app.userAgentFallback.replace(/ (electron-teams|Teams|El
 app.commandLine.appendSwitch('enable-features', 'WebRTCPipeWireCapturer');
 app.commandLine.appendSwitch('disable-features', 'HardwareMediaKeyHandling');
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+// Mode debug : protocole DevTools sur 127.0.0.1:9333, pour inspecter la page depuis un outil externe.
+if (DEBUG) app.commandLine.appendSwitch('remote-debugging-port', '9333');
 
 if (!app.requestSingleInstanceLock()) app.exit(0);
 
@@ -142,6 +149,8 @@ let quitter = false;
 let nonLus = -1;
 let presence = null;
 let finDemarrage = Infinity;
+let derniereConnexion = 0;
+let reinitialisationProposee = false;
 
 function gdbus(args, rappel) {
   execFile('gdbus', args, (err, sortie) => {
@@ -325,6 +334,7 @@ function creerFenetre(masquee, url) {
     }
     if (cible === 'about:blank' || (estMicrosoft(cible) && !estSafeLinks(cible))) {
       log('fenêtre interne :', cible);
+      derniereConnexion = Date.now();
       return { action: 'allow', overrideBrowserWindowOptions: { autoHideMenuBar: true, icon: ICONE } };
     }
     ouvrirDansNavigateur(cible);
@@ -353,8 +363,20 @@ function creerFenetre(masquee, url) {
     majNonLus(m ? Number(m[1]) : 0);
   });
   wc.on('did-navigate', (_e, adresse) => log('page :', adresse));
+  // Mode debug : avertissements et erreurs de la page, navigations bloquées ou détournées.
+  if (DEBUG) {
+    wc.on('console-message', (e) => {
+      if (e.level === 'warning' || e.level === 'error') log(`console ${e.level} :`, e.message.slice(0, 500));
+    });
+    wc.on('will-navigate', (e) => log('navigation demandée :', e.url));
+    wc.on('will-frame-navigate', (e) => { if (!e.isMainFrame) log('cadre :', e.url.slice(0, 200)); });
+  }
   // Rechargement ou connexion : nouveau point de départ.
-  wc.on('did-start-navigation', (d) => { if (d.isMainFrame && !d.isSameDocument) finDemarrage = Infinity; });
+  wc.on('did-start-navigation', (d) => {
+    if (!d.isMainFrame || d.isSameDocument) return;
+    finDemarrage = Infinity;
+    derniereConnexion = Date.now();
+  });
 
   fenetre.on('close', (e) => {
     enregistrerEtatFenetre();
@@ -435,6 +457,41 @@ function surveillerEcrans() {
     reconstruction = setTimeout(reconstruire, 2000);
   });
 }
+
+// --- Reconnexion impossible : quand MSAL n'a plus aucun compte en cache (no_account_error), « Se connecter » n'ouvre
+// ni fenêtre ni redirection. Vider le stockage du site Teams le fait repartir sur une connexion complète.
+function proposerReinitialisation() {
+  if (reinitialisationProposee || !fenetre || fenetre.isDestroyed()) return;
+  reinitialisationProposee = true;
+  dialog.showMessageBox(fenetre, {
+    type: 'question',
+    title: 'Teams',
+    message: 'Teams ne parvient pas à vous reconnecter.',
+    detail: 'Réinitialiser la session Teams efface ses données locales puis recharge la page, '
+      + 'qui vous redemandera de vous connecter.',
+    buttons: ['Réinitialiser la session', 'Annuler'],
+    defaultId: 0,
+    cancelId: 1,
+  }).then(({ response }) => {
+    reinitialisationProposee = false;
+    if (response !== 0 || !fenetre || fenetre.isDestroyed()) return;
+    const wc = fenetre.webContents;
+    const origine = new URL(wc.getURL() || URL_ACCUEIL).origin;
+    log('réinitialisation de la session :', origine);
+    wc.session.clearStorageData({ origin: origine, storages: STOCKAGES_TEAMS })
+      .catch((err) => console.error('[electron-teams] réinitialisation :', err.message))
+      .then(() => wc.loadURL(URL_ACCUEIL));
+  });
+}
+
+// Clic sur « Se connecter » du bandeau d'authentification (preload.js) : sans fenêtre de connexion ni navigation
+// dans le délai, la réinitialisation est proposée.
+ipcMain.on('reconnexion-demandee', (e) => {
+  if (!fenetre || e.sender !== fenetre.webContents) return;
+  const clic = Date.now();
+  log('reconnexion demandée');
+  setTimeout(() => { if (derniereConnexion < clic) proposerReinitialisation(); }, DELAI_RECONNEXION_MS);
+});
 
 // Statut accepté de la seule fenêtre principale : une conversation détachée ou une réunion affiche les pastilles
 // des autres participants, qui remplaceraient le statut de l'utilisateur.
